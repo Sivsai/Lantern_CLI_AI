@@ -62,6 +62,7 @@ def _backup(base_dir: Path, rel_path: str) -> Path | None:
 def list_undo_history(base_dir: Path, rel_path: str) -> list[str]:
     """Return relative paths of saved backups for a file, newest first."""
     base_dir = Path(base_dir).resolve()
+    safe_path(base_dir, rel_path)  # reject paths that escape the desk
     history_dir = base_dir / HISTORY_SUBDIR / rel_path
     if not history_dir.exists():
         return []
@@ -78,6 +79,7 @@ def restore_backup(base_dir: Path, rel_path: str, backup_rel: str | None = None)
     LLM tool (undo is always a human-initiated command, not an agent action).
     """
     base_dir = Path(base_dir).resolve()
+    target = safe_path(base_dir, rel_path)  # reject paths that escape the desk
     history_dir = base_dir / HISTORY_SUBDIR / rel_path
 
     if backup_rel:
@@ -89,7 +91,6 @@ def restore_backup(base_dir: Path, rel_path: str, backup_rel: str | None = None)
             raise ToolError(f"No backup history found for '{rel_path}'.")
         backup_path = backups[0]
 
-    target = base_dir / rel_path
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(backup_path, target)
     return f"Restored '{rel_path}' from backup '{backup_path.name}'."
