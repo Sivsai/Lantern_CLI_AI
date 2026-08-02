@@ -1,0 +1,20 @@
+{
+  "session_id": "session-20260802-105432",
+  "messages": [
+    {
+      "role": "user",
+      "content": "\"hello\""
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "citations": null,
+          "text": "Hello! I'm **Lantern**, your cautious document assistant. \ud83d\udc4b\n\nI'm here to help you work with files on your desk \u2014 things like:\n\n- \ud83d\udcc4 **Reading & searching** documents\n- \u270f\ufe0f **Editing** drafts and notes\n- \ud83d\udcdd **Writing** new documents from source material\n- \ud83d\uddc2\ufe0f **Organizing** files (moving, renaming, deleting)\n- \ud83d\udd0d **Finding information** across your workspace\n\nWhat can I help you with today?",
+          "type": "text"
+        }
+      ]
+    }
+  ],
+  "pending": null
+}
