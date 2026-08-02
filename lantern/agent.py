@@ -1,6 +1,8 @@
 
 
 import json
+import sys
+import traceback
 from pathlib import Path
 from anthropic import Anthropic
 from lantern import tools
@@ -367,6 +369,11 @@ class Agent:
         except tools.ToolError as e:
             return f"ERROR: {e}", None
         except Exception as e:
+            # Unexpected failures are reported back to the model so the loop can
+            # recover, but they usually indicate a bug — log the full traceback
+            # to stderr so it isn't silently masked behind a one-line tool result.
+            print(f"[lantern] unexpected failure in tool '{name}': {e}", file=sys.stderr)
+            traceback.print_exc()
             return f"ERROR: unexpected failure - {e}", None
 
     def _dispatch(self, name, args):
@@ -435,26 +442,31 @@ class Agent:
         if not hasattr(self, "_policy_cache"):
             self._policy_cache = None
 
-        if self._policy_cache is None:
-            self._policy_cache = policy.load_policy_texts(self.base_dir, tools.read_file)
-
-        if not self._policy_cache:
-            return None  # no policies -> no restriction
-
-        action_desc = f"Write file '{args.get('path', '?')}'"
-        sources = args.get("sources")
-        if sources:
-            action_desc += f" generated from: {', '.join(sources)}"
-        content_preview = (args.get("content") or "")[:500]
-        if content_preview:
-            action_desc += f". Content preview: {content_preview}"
-
         try:
+            if self._policy_cache is None:
+                self._policy_cache = policy.load_policy_texts(self.base_dir, tools.read_file)
+
+            if not self._policy_cache:
+                return None  # no policies -> no restriction
+
+            action_desc = f"Write file '{args.get('path', '?')}'"
+            sources = args.get("sources")
+            if sources:
+                action_desc += f" generated from: {', '.join(sources)}"
+            content_preview = (args.get("content") or "")[:500]
+            if content_preview:
+                action_desc += f". Content preview: {content_preview}"
+
             return policy.evaluate_action(
                 self.client, self._policy_cache, action_desc,
                 target_files=args.get("sources"),
             )
-        except Exception:
+        except Exception as e:
+            # Fail closed: a failed policy check must require human review, never
+            # silently pass. Surface the cause so the operator can diagnose it
+            # instead of only seeing an opaque "requires human" prompt.
+            print(f"[lantern] automatic policy check failed, requiring human review: {e}",
+                  file=sys.stderr)
             return {
                 "allowed": False,
                 "requires_human": True,

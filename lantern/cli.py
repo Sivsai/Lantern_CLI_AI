@@ -2,12 +2,14 @@
 
 import argparse
 import sys
+import traceback
 from pathlib import Path
 
 from lantern.agent import Agent, NeedsUserInput, LoopAborted
 from lantern import tools
+from lantern.sandbox import SandboxViolation
 from lantern.tools import restore_backup, list_undo_history
-from lantern.session import SessionStore, generate_session_id
+from lantern.session import SessionStore, SessionError, generate_session_id
 from lantern_scaffold import ANTHROPIC_API_KEY 
 
 def main():
@@ -41,8 +43,14 @@ def main():
             try:
                 msg = restore_backup(base_dir, args.path)
                 print(msg)
+            except SandboxViolation as e:
+                print(f"Error: refused unsafe path: {e}", file=sys.stderr)
+                sys.exit(1)
             except tools.ToolError as e:
                 print(f"Error: {e}", file=sys.stderr)
+                sys.exit(1)
+            except OSError as e:
+                print(f"Error: could not restore '{args.path}': {e}", file=sys.stderr)
                 sys.exit(1)
         return
 
@@ -59,7 +67,13 @@ def main():
         return
 
     session_id = args.session or generate_session_id()
-    session = store.load(session_id) if store.exists(session_id) else store.new(session_id)
+    try:
+        session = store.load(session_id) if store.exists(session_id) else store.new(session_id)
+    except SessionError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        print("Start a fresh session with a different --session id, or fix/remove the file above.",
+              file=sys.stderr)
+        sys.exit(1)
 
     print(f"Lantern is ready. Desk: {base_dir}")
     print(f"Session: {session_id}  (resume later with --session {session_id})")
@@ -170,8 +184,19 @@ def _resolve_destructive(agent: Agent, session: dict, pending: dict, answer: str
         try:
             result = agent._dispatch(call["name"], approved_args)
             content = result if isinstance(result, str) else str(result)
+        except SandboxViolation as e:
+            content = f"REFUSED (sandbox boundary): {e}"
         except tools.ToolError as e:
             content = f"ERROR: {e}"
+        except Exception as e:
+            # A destructive action is dispatched directly here (bypassing
+            # agent._execute_tool), so its error handling must be mirrored:
+            # an unexpected failure must be reported back to the model, not
+            # crash the whole REPL and drop the running session.
+            print(f"[lantern] unexpected failure resolving '{call['name']}': {e}",
+                  file=sys.stderr)
+            traceback.print_exc()
+            content = f"ERROR: unexpected failure - {e}"
 
     session["messages"].append({
         "role": "user",

@@ -5,7 +5,7 @@ including a pending question, without needing a live LLM call.
 
 import pytest
 from pathlib import Path
-from lantern.session import SessionStore, generate_session_id
+from lantern.session import SessionStore, SessionError, generate_session_id
 
 
 @pytest.fixture
@@ -86,6 +86,20 @@ def test_session_id_sanitization_prevents_path_escape(desk):
     files = list(store.sessions_dir.glob("*.json"))
     assert len(files) == 1
     assert files[0].parent == store.sessions_dir
+
+
+def test_load_corrupt_session_raises_session_error(desk):
+    """A corrupt session file must raise SessionError with the id/path, not
+    let a raw JSONDecodeError crash the CLI at startup."""
+    store = SessionStore(desk)
+    sid = "corrupt-session"
+    store.new(sid)
+    # Clobber the file with invalid JSON.
+    store._path(sid).write_text("{ this is not valid json ", encoding="utf-8")
+
+    with pytest.raises(SessionError) as exc:
+        store.load(sid)
+    assert sid in str(exc.value)
 
 
 def test_generate_session_id_is_unique_enough():

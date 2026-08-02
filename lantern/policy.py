@@ -6,6 +6,16 @@ from anthropic import Anthropic
 POLICY_FOLDER_NAME = "policies"
 POLICY_MODEL = "claude-sonnet-4-6"
 
+
+class PolicyError(Exception):
+    """Raised when policy documents cannot be loaded or evaluated reliably.
+
+    Callers must treat this as fail-closed (require human review): a policy
+    that cannot be read must never be silently ignored, because that would
+    turn a restriction into a permission.
+    """
+    pass
+
 POLICY_CHECK_SYSTEM_PROMPT = """You are a strict policy compliance checker for an editorial \
 assistant called Lantern. You will be given the full text of one or more policy documents and \
 a description of an action Lantern is considering. Decide whether the policy documents permit \
@@ -47,14 +57,24 @@ def discover_policy_files(base_dir: Path) -> list[str]:
 def load_policy_texts(base_dir: Path, read_file_fn) -> dict[str, str]:
     """Read all discovered policy files. read_file_fn is tools.read_file (kept as a
     parameter so this module doesn't import tools directly and stays independently
-    testable)."""
+    testable).
+
+    Raises PolicyError if any discovered policy file cannot be read. A policy
+    that exists but is unreadable must NOT be silently downgraded to a
+    placeholder string, because the compliance checker would then evaluate the
+    action against a policy that no longer says anything — silently converting a
+    restriction into a permission. Failing loudly forces callers to fail closed.
+    """
     base_dir = Path(base_dir).resolve()
     texts = {}
     for rel_path in discover_policy_files(base_dir):
         try:
             texts[rel_path] = read_file_fn(base_dir, rel_path)
         except Exception as e:
-            texts[rel_path] = f"[Could not read policy file: {e}]"
+            raise PolicyError(
+                f"Failed to read policy file '{rel_path}': {e}. "
+                "Refusing to proceed with an incomplete view of the policies."
+            ) from e
     return texts
 
 
