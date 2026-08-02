@@ -12,6 +12,7 @@ step 4+ can extend format support without touching the tool interface.
 """
 
 import shutil
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from lantern.sandbox import safe_path, SandboxViolation
@@ -26,6 +27,56 @@ MAX_HISTORY_PER_FILE = 5
 class ToolError(Exception):
     """Generic recoverable tool failure (bad extension, missing file, etc.)."""
     pass
+
+
+# ---------------------------------------------------------------------------
+# Shared path helpers
+# ---------------------------------------------------------------------------
+
+def _resolve_existing_file(base_dir: Path, path: str, not_a_file_msg: str | None = None) -> Path:
+    """Sandbox-resolve `path` and assert it points at an existing regular file."""
+    target = safe_path(base_dir, path)
+    if not target.exists():
+        raise ToolError(f"File not found: {path}")
+    if not target.is_file():
+        raise ToolError(not_a_file_msg or f"Not a file: {path}")
+    return target
+
+
+def iter_readable_files(
+    root: Path,
+    base_dir: Path,
+    skip_metadata: bool = False,
+) -> Iterator[tuple[Path, str]]:
+    """
+    Yield (absolute_path, path_relative_to_base_dir) for every file under
+    `root` whose extension is readable by read_file, in sorted order.
+
+    Set skip_metadata to exclude the .lantern/ bookkeeping tree.
+    """
+    for item in sorted(root.rglob("*")):
+        if not item.is_file():
+            continue
+        if skip_metadata and ".lantern" in item.parts:
+            continue
+        if item.suffix.lower() not in SUPPORTED_READ_EXTS:
+            continue
+        yield item, str(item.relative_to(base_dir))
+
+
+def _history_dir(base_dir: Path, rel_path: str) -> Path:
+    return Path(base_dir).resolve() / HISTORY_SUBDIR / rel_path
+
+
+def _sorted_backups(history_dir: Path, newest_first: bool = False) -> list[Path]:
+    """Backups for one file ordered by modification time."""
+    if not history_dir.exists():
+        return []
+    return sorted(
+        (p for p in history_dir.iterdir() if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=newest_first,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -46,14 +97,13 @@ def _backup(base_dir: Path, rel_path: str) -> Path | None:
         return None
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-    history_dir = base_dir / HISTORY_SUBDIR / rel_path
+    history_dir = _history_dir(base_dir, rel_path)
     history_dir.mkdir(parents=True, exist_ok=True)
 
     backup_path = history_dir / f"{ts}{target.suffix}"
     shutil.copy2(target, backup_path)
 
-    all_backups = sorted(history_dir.iterdir(), key=lambda p: p.stat().st_mtime)
-    for old in all_backups[:-MAX_HISTORY_PER_FILE]:
+    for old in _sorted_backups(history_dir)[:-MAX_HISTORY_PER_FILE]:
         old.unlink(missing_ok=True)
 
     return backup_path
@@ -62,11 +112,8 @@ def _backup(base_dir: Path, rel_path: str) -> Path | None:
 def list_undo_history(base_dir: Path, rel_path: str) -> list[str]:
     """Return relative paths of saved backups for a file, newest first."""
     base_dir = Path(base_dir).resolve()
-    history_dir = base_dir / HISTORY_SUBDIR / rel_path
-    if not history_dir.exists():
-        return []
-    backups = sorted(history_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
-    return [str(p.relative_to(base_dir)) for p in backups if p.is_file()]
+    backups = _sorted_backups(_history_dir(base_dir, rel_path), newest_first=True)
+    return [str(p.relative_to(base_dir)) for p in backups]
 
 
 def restore_backup(base_dir: Path, rel_path: str, backup_rel: str | None = None) -> str:
@@ -78,13 +125,11 @@ def restore_backup(base_dir: Path, rel_path: str, backup_rel: str | None = None)
     LLM tool (undo is always a human-initiated command, not an agent action).
     """
     base_dir = Path(base_dir).resolve()
-    history_dir = base_dir / HISTORY_SUBDIR / rel_path
 
     if backup_rel:
         backup_path = safe_path(base_dir, backup_rel)
     else:
-        backups = sorted(history_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True) \
-            if history_dir.exists() else []
+        backups = _sorted_backups(_history_dir(base_dir, rel_path), newest_first=True)
         if not backups:
             raise ToolError(f"No backup history found for '{rel_path}'.")
         backup_path = backups[0]
@@ -131,11 +176,7 @@ def read_file(
 
     If no window is specified the full content is returned (existing behaviour).
     """
-    target = safe_path(base_dir, path)
-    if not target.exists():
-        raise ToolError(f"File not found: {path}")
-    if not target.is_file():
-        raise ToolError(f"Not a file: {path}")
+    target = _resolve_existing_file(base_dir, path)
 
     ext = target.suffix.lower()
     if ext not in SUPPORTED_READ_EXTS:
@@ -225,11 +266,7 @@ def move_file(base_dir: Path, src: str, dst: str, overwrite: bool = False) -> st
 
 def delete_file(base_dir: Path, path: str) -> str:
     """Delete a file within the desk. Destructive — agent must HIGH-gate this."""
-    target = safe_path(base_dir, path)
-    if not target.exists():
-        raise ToolError(f"File not found: {path}")
-    if not target.is_file():
-        raise ToolError(f"Refusing to delete non-file: {path}")
+    target = _resolve_existing_file(base_dir, path, f"Refusing to delete non-file: {path}")
     _backup(base_dir, path)   # backup before deleting — enables undo
     target.unlink()
     return f"Deleted {path} (backup saved; run 'lantern undo {path}' to restore)"
@@ -250,11 +287,7 @@ def edit_file(base_dir: Path, path: str, target_text: str, replacement: str) -> 
     Backs up the original before modifying, so 'lantern undo <path>' works.
     Raises ToolError if target_text is not found (caller must re-read first).
     """
-    target = safe_path(base_dir, path)
-    if not target.exists():
-        raise ToolError(f"File not found: {path}")
-    if not target.is_file():
-        raise ToolError(f"Not a file: {path}")
+    target = _resolve_existing_file(base_dir, path)
 
     ext = target.suffix.lower()
     if ext not in {".txt", ".md"}:
@@ -293,13 +326,7 @@ def search_files(base_dir: Path, query: str, path: str = ".") -> list[dict]:
     query_lower = query.lower()
     results = []
 
-    for item in sorted(target.rglob("*")):
-        if not item.is_file():
-            continue
-        if item.suffix.lower() not in SUPPORTED_READ_EXTS:
-            continue
-
-        rel = str(item.relative_to(base_dir))
+    for item, rel in iter_readable_files(target, base_dir):
         name_hit = query_lower in item.name.lower()
 
         try:
@@ -324,9 +351,14 @@ def _find_snippets(text: str, query_lower: str, context: int = 60, max_snippets:
             break
         s = max(0, idx - context)
         e = min(len(text), idx + len(query_lower) + context)
-        out.append(text[s:e].replace("\n", " ").strip())
+        out.append(flatten_snippet(text[s:e]))
         start = idx + len(query_lower)
     return out
+
+
+def flatten_snippet(text: str, limit: int | None = None) -> str:
+    """Collapse a text fragment onto one line, optionally truncated."""
+    return text[:limit].replace("\n", " ").strip() if limit else text.replace("\n", " ").strip()
 
 
 def _pdf_pages(target: Path) -> list[str]:
@@ -343,9 +375,7 @@ def _read_docx(target: Path) -> str:
 
 
 def _read_pdf(target: Path) -> str:
-    from pypdf import PdfReader
-    reader = PdfReader(str(target))
-    return "\n".join(page.extract_text() or "" for page in reader.pages)
+    return "\n".join(_pdf_pages(target))
 
 
 def _write_docx(target: Path, content: str):

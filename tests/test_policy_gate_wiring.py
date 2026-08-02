@@ -11,10 +11,12 @@ live LLM -- we mock the Anthropic client and verify that:
 import json
 import pytest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from lantern.agent import Agent, NeedsUserInput
 from lantern import policy, tools
+
+from helpers import make_tool_use_block
 
 
 @pytest.fixture
@@ -49,14 +51,15 @@ def test_auto_policy_check_blocks_disallowed_write(desk_with_policy):
     }
 
     with patch.object(policy, "evaluate_action", return_value=mock_verdict):
-        block = MagicMock()
-        block.name = "write_file"
-        block.input = {
-            "path": "output/bad.md",
-            "content": "Here are the secret_survey findings...",
-            "overwrite": False,
-        }
-        block.id = "toolu_test"
+        block = make_tool_use_block(
+            "write_file",
+            {
+                "path": "output/bad.md",
+                "content": "Here are the secret_survey findings...",
+                "overwrite": False,
+            },
+            block_id="toolu_test",
+        )
 
         result_content, needs_input = agent._execute_tool(block)
 
@@ -77,14 +80,15 @@ def test_auto_policy_check_pauses_for_human_when_required(desk_with_policy):
     }
 
     with patch.object(policy, "evaluate_action", return_value=mock_verdict):
-        block = MagicMock()
-        block.name = "write_file"
-        block.input = {
-            "path": "output/needs_approval.md",
-            "content": "Some content.",
-            "overwrite": False,
-        }
-        block.id = "toolu_test2"
+        block = make_tool_use_block(
+            "write_file",
+            {
+                "path": "output/needs_approval.md",
+                "content": "Some content.",
+                "overwrite": False,
+            },
+            block_id="toolu_test2",
+        )
 
         result_content, needs_input = agent._execute_tool(block)
 
@@ -96,14 +100,15 @@ def test_no_policy_allows_new_file_write(desk_no_policy):
     """With no policies in workspace, a new-file write passes through."""
     agent = Agent(desk_no_policy, api_key="fake")
 
-    block = MagicMock()
-    block.name = "write_file"
-    block.input = {
-        "path": "output/new.md",
-        "content": "Perfectly fine content.",
-        "overwrite": False,
-    }
-    block.id = "toolu_test3"
+    block = make_tool_use_block(
+        "write_file",
+        {
+            "path": "output/new.md",
+            "content": "Perfectly fine content.",
+            "overwrite": False,
+        },
+        block_id="toolu_test3",
+    )
 
     result_content, needs_input = agent._execute_tool(block)
 

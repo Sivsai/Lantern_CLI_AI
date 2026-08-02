@@ -145,18 +145,23 @@ def prompt_and_resolve_pending(agent: Agent, session: dict, store: SessionStore)
     if pending["pending_tool_call"]:
         _resolve_destructive(agent, session, pending, answer)
     else:
-        session["messages"].append({
-            "role": "user",
-            "content": [{
-                "type": "tool_result",
-                "tool_use_id": pending["tool_use_id"],
-                "content": answer,
-            }],
-        })
+        _append_tool_result(session, pending["tool_use_id"], answer)
 
     session["pending"] = None
     store.save(session)
     return True
+
+
+def _append_tool_result(session: dict, tool_use_id: str, content: str):
+    """Feed a resolved tool_result back into the conversation."""
+    session["messages"].append({
+        "role": "user",
+        "content": [{
+            "type": "tool_result",
+            "tool_use_id": tool_use_id,
+            "content": content,
+        }],
+    })
 
 
 def _resolve_destructive(agent: Agent, session: dict, pending: dict, answer: str):
@@ -173,14 +178,7 @@ def _resolve_destructive(agent: Agent, session: dict, pending: dict, answer: str
         except tools.ToolError as e:
             content = f"ERROR: {e}"
 
-    session["messages"].append({
-        "role": "user",
-        "content": [{
-            "type": "tool_result",
-            "tool_use_id": pending["tool_use_id"],
-            "content": content,
-        }],
-    })
+    _append_tool_result(session, pending["tool_use_id"], content)
 
 
 if __name__ == "__main__":
