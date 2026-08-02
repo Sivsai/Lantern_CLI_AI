@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 from lantern import policy, tools
 
@@ -43,3 +44,18 @@ def test_evaluate_action_with_no_policies_defaults_allowed():
     verdict = policy.evaluate_action(client=None, policy_texts={}, action_description="write a note")
     assert verdict["allowed"] is True
     assert verdict["requires_human"] is False
+
+
+def test_load_policy_texts_raises_when_policy_unreadable(tmp_path):
+    """An unreadable policy file must NOT be silently swallowed into a
+    placeholder string — that would drop the restriction and let a
+    disallowed action through. It must raise PolicyError instead."""
+    (tmp_path / "policies").mkdir()
+    (tmp_path / "policies" / "p.md").write_text("Approved manuscripts must not be changed.")
+
+    def boom(base_dir, rel_path, *args, **kwargs):
+        raise OSError("disk gone")
+
+    with pytest.raises(policy.PolicyError) as exc:
+        policy.load_policy_texts(tmp_path, boom)
+    assert "policies/p.md" in str(exc.value)

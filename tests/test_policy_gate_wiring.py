@@ -92,6 +92,32 @@ def test_auto_policy_check_pauses_for_human_when_required(desk_with_policy):
     assert needs_input.confidence == "HIGH"
 
 
+def test_auto_policy_check_fails_closed_when_policy_unreadable(desk_with_policy):
+    """If the policy documents can't be read, the write must fail closed
+    (require human review), never silently pass through."""
+    agent = Agent(desk_with_policy, api_key="fake")
+
+    with patch.object(policy, "load_policy_texts", side_effect=policy.PolicyError("boom")):
+        block = MagicMock()
+        block.name = "write_file"
+        block.input = {
+            "path": "output/x.md",
+            "content": "Some content.",
+            "overwrite": False,
+        }
+        block.id = "toolu_failclosed"
+
+        result_content, needs_input = agent._execute_tool(block)
+
+    # Fail closed: the write is either refused outright or paused for a human,
+    # but must never silently succeed.
+    if needs_input is not None:
+        assert needs_input.confidence == "HIGH"
+    else:
+        assert "REFUSED" in result_content
+    assert not (desk_with_policy / "output" / "x.md").exists()
+
+
 def test_no_policy_allows_new_file_write(desk_no_policy):
     """With no policies in workspace, a new-file write passes through."""
     agent = Agent(desk_no_policy, api_key="fake")

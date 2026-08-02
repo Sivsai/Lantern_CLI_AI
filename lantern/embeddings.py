@@ -1,4 +1,5 @@
 
+import sys
 import numpy as np
 from pathlib import Path
 from dataclasses import dataclass
@@ -166,7 +167,11 @@ def build_index(base_dir: Path, read_file_fn) -> EmbeddingIndex:
         rel = str(item.relative_to(base_dir))
         try:
             text = read_file_fn(base_dir, rel)
-        except Exception:
+        except Exception as e:
+            # Skipping keeps index-building resilient, but do it loudly: a file
+            # silently missing from the index would vanish from semantic search
+            # with no trace of why.
+            print(f"[lantern] skipping '{rel}' during index build: {e}", file=sys.stderr)
             continue
 
         paragraphs = _split_paragraphs(text)

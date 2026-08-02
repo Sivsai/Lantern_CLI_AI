@@ -8,6 +8,15 @@ from pathlib import Path
 SESSIONS_SUBDIR = ".lantern/sessions"
 
 
+class SessionError(Exception):
+    """Raised when a session file exists but cannot be loaded (corrupt/malformed).
+
+    Surfaced instead of letting a raw JSONDecodeError escape, so the CLI can
+    report which session is unreadable rather than crashing with a traceback.
+    """
+    pass
+
+
 class SessionStore:
     def __init__(self, base_dir: Path):
         self.base_dir = Path(base_dir)
@@ -29,7 +38,13 @@ class SessionStore:
     def load(self, session_id: str) -> dict:
         path = self._path(session_id)
         with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+            try:
+                return json.load(f)
+            except json.JSONDecodeError as e:
+                raise SessionError(
+                    f"Session '{session_id}' is corrupt and could not be read "
+                    f"({path}): {e}"
+                ) from e
 
     def save(self, session: dict) -> None:
         path = self._path(session["session_id"])
