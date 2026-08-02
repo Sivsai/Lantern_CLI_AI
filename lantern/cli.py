@@ -1,6 +1,7 @@
 
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -8,7 +9,6 @@ from lantern.agent import Agent, NeedsUserInput, LoopAborted
 from lantern import tools
 from lantern.tools import restore_backup, list_undo_history
 from lantern.session import SessionStore, generate_session_id
-from lantern_scaffold import ANTHROPIC_API_KEY 
 
 def main():
     parser = argparse.ArgumentParser(prog="lantern", description="The Lantern editorial desk assistant.")
@@ -65,9 +65,17 @@ def main():
     print(f"Session: {session_id}  (resume later with --session {session_id})")
     print("Type a request, or 'exit' to quit.\n")
 
-    agent = Agent(base_dir,ANTHROPIC_API_KEY)
-    
-    #REPLACE WITH API KEY HERE
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key:
+        print(
+            "Error: ANTHROPIC_API_KEY environment variable is not set.\n"
+            "Set it before running Lantern, e.g.:\n"
+            "  export ANTHROPIC_API_KEY=your-key-here",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    agent = Agent(base_dir, api_key)
 
     if session["pending"] is not None:
         print("Resuming a question from a previous session:")
