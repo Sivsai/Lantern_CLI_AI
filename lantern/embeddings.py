@@ -71,7 +71,7 @@ class EmbeddingIndex:
             results.append({
                 "file": chunk.file_path,
                 "score": round(score, 3),
-                "snippet": chunk.text[:200].replace("\n", " ").strip(),
+                "snippet": _snippet(chunk.text),
             })
             if len(results) >= top_k:
                 break
@@ -110,7 +110,7 @@ class EmbeddingIndex:
             return []
 
         sem_snippets = {r["file"]: r["snippet"] for r in semantic_results}
-        kw_snippets  = {r["file"]: (r.get("matches") or [""])[0][:200] for r in keyword_results}
+        kw_snippets  = {r["file"]: _snippet((r.get("matches") or [""])[0]) for r in keyword_results}
 
         fused = []
         for f in all_files:
@@ -143,8 +143,7 @@ def build_index(base_dir: Path, read_file_fn) -> EmbeddingIndex:
     Skips .lantern/ metadata, output/ folders' generated content is
     included (editors may want to search their own generated docs).
     """
-    from lantern.sandbox import safe_path, SandboxViolation
-    from lantern.tools import SUPPORTED_READ_EXTS
+    from lantern.tools import iter_readable_files
 
     model = _get_model()
     index = EmbeddingIndex()
@@ -155,15 +154,7 @@ def build_index(base_dir: Path, read_file_fn) -> EmbeddingIndex:
     base_dir = Path(base_dir).resolve()
     all_chunks = []
 
-    for item in sorted(base_dir.rglob("*")):
-        if not item.is_file():
-            continue
-        if ".lantern" in item.parts:
-            continue
-        if item.suffix.lower() not in SUPPORTED_READ_EXTS:
-            continue
-
-        rel = str(item.relative_to(base_dir))
+    for _item, rel in iter_readable_files(base_dir, base_dir, skip_metadata=True):
         try:
             text = read_file_fn(base_dir, rel)
         except Exception:
@@ -192,6 +183,12 @@ def build_index(base_dir: Path, read_file_fn) -> EmbeddingIndex:
     index.chunks = all_chunks
     index._matrix = np.array(embeddings)  # (N, D)
     return index
+
+
+def _snippet(text: str, limit: int = 200) -> str:
+    """One-line preview of a chunk of text, capped at `limit` characters."""
+    from lantern.tools import flatten_snippet
+    return flatten_snippet(text, limit)
 
 
 def _split_paragraphs(text: str) -> list[str]:

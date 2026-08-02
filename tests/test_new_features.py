@@ -18,21 +18,7 @@ from lantern.agent import Agent, LoopAborted, MAX_TOOL_ITERATIONS, MAX_SAME_FAIL
 from lantern.embeddings import EmbeddingIndex
 from lantern.confidence import gate_tool_call, Confidence
 
-
-# ── Fixtures ──────────────────────────────────────────────────────────────────
-
-@pytest.fixture
-def desk(tmp_path):
-    (tmp_path / "notes").mkdir()
-    (tmp_path / "notes" / "draft.md").write_text(
-        "# Coastal Chapter\n\nThe shoreline does not announce its changes.\n"
-        "It simply arrives, one tide at a time.\n"
-    )
-    (tmp_path / "notes" / "data.txt").write_text(
-        "\n".join(f"Line {i}" for i in range(1, 201))
-    )
-    (tmp_path / "output").mkdir()
-    return tmp_path
+from helpers import make_text_response, make_tool_use_response
 
 
 # ── 1. edit_file ──────────────────────────────────────────────────────────────
@@ -118,20 +104,9 @@ class TestCircuitBreaker:
     We mock the Anthropic client to inject controlled tool call sequences.
     """
 
-    def _make_tool_use_response(self, tool_name, args, block_id="toolu_x"):
-        block = MagicMock()
-        block.type = "tool_use"
-        block.name = tool_name
-        block.input = args
-        block.id = block_id
-        response = MagicMock()
-        response.stop_reason = "tool_use"
-        response.content = [block]
-        return response
-
     def test_iteration_cap_raises_loop_aborted(self, desk):
         agent = Agent(desk, api_key="fake")
-        bad_response = self._make_tool_use_response(
+        bad_response = make_tool_use_response(
             "read_file", {"path": "notes/nonexistent.md"}
         )
         agent.client.messages.create = MagicMock(return_value=bad_response)
@@ -141,7 +116,7 @@ class TestCircuitBreaker:
 
     def test_same_failure_twice_raises_loop_aborted(self, desk):
         agent = Agent(desk, api_key="fake")
-        bad_response = self._make_tool_use_response(
+        bad_response = make_tool_use_response(
             "read_file", {"path": "notes/ghost.md"}, block_id="toolu_1"
         )
         agent.client.messages.create = MagicMock(return_value=bad_response)
@@ -151,15 +126,10 @@ class TestCircuitBreaker:
 
     def test_no_circuit_break_on_success(self, desk):
         agent = Agent(desk, api_key="fake")
-        read_response = self._make_tool_use_response(
+        read_response = make_tool_use_response(
             "read_file", {"path": "notes/draft.md"}, block_id="toolu_ok"
         )
-        end_response = MagicMock()
-        end_response.stop_reason = "end_turn"
-        text_block = MagicMock()
-        text_block.type = "text"
-        text_block.text = "Here is the file content."
-        end_response.content = [text_block]
+        end_response = make_text_response("Here is the file content.")
 
         agent.client.messages.create = MagicMock(
             side_effect=[read_response, end_response]

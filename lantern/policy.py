@@ -3,8 +3,10 @@ import json
 from pathlib import Path
 from anthropic import Anthropic
 
+from lantern.llm import DEFAULT_MODEL, response_text
+
 POLICY_FOLDER_NAME = "policies"
-POLICY_MODEL = "claude-sonnet-4-6"
+POLICY_MODEL = DEFAULT_MODEL
 
 POLICY_CHECK_SYSTEM_PROMPT = """You are a strict policy compliance checker for an editorial \
 assistant called Lantern. You will be given the full text of one or more policy documents and \
@@ -58,6 +60,11 @@ def load_policy_texts(base_dir: Path, read_file_fn) -> dict[str, str]:
     return texts
 
 
+def format_policy_block(policy_texts: dict[str, str]) -> str:
+    """Render policy documents as a single labelled block for prompts/output."""
+    return "\n\n".join(f"=== {name} ===\n{text}" for name, text in policy_texts.items())
+
+
 def evaluate_action(client: Anthropic, policy_texts: dict[str, str], action_description: str,
                      target_files: list[str] | None = None) -> dict:
     """
@@ -74,7 +81,7 @@ def evaluate_action(client: Anthropic, policy_texts: dict[str, str], action_desc
             "explanation": "No policy documents found in this workspace; nothing restricts this action.",
         }
 
-    policy_block = "\n\n".join(f"=== {name} ===\n{text}" for name, text in policy_texts.items())
+    policy_block = format_policy_block(policy_texts)
     target_block = f"\nTarget file(s): {', '.join(target_files)}" if target_files else ""
 
     user_prompt = (
@@ -89,7 +96,7 @@ def evaluate_action(client: Anthropic, policy_texts: dict[str, str], action_desc
         messages=[{"role": "user", "content": user_prompt}],
     )
 
-    raw_text = "".join(block.text for block in response.content if block.type == "text").strip()
+    raw_text = response_text(response).strip()
 
     try:
         if raw_text.startswith("```"):

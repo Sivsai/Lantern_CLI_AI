@@ -7,12 +7,13 @@ from lantern import tools
 from lantern import policy
 from lantern import embeddings
 from lantern.confidence import gate_tool_call, Confidence
+from lantern.llm import DEFAULT_MODEL, response_text
 from lantern.sandbox import SandboxViolation
 
 MAX_TOOL_ITERATIONS = 10   # circuit breaker: hard cap per user turn
 MAX_SAME_FAILURE    = 2    # circuit breaker: same failing call repeated this many times → abort
 
-MODEL = "claude-sonnet-4-6"
+MODEL = DEFAULT_MODEL
 
 SYSTEM_PROMPT = """You are Lantern, a cautious document assistant for an editorial team.
 
@@ -265,10 +266,7 @@ class Agent:
             messages.append({"role": "assistant", "content": response.content})
 
             if response.stop_reason != "tool_use":
-                final_text = "".join(
-                    block.text for block in response.content if block.type == "text"
-                )
-                return final_text, messages
+                return response_text(response), messages
 
             iteration_count += 1
             if iteration_count > MAX_TOOL_ITERATIONS:
@@ -327,18 +325,7 @@ class Agent:
             )
 
         if name == "edit_file" and not args.get("_approved", False):
-            question = (
-                f"Edit '{args['path']}'?\n\n"
-                f"  REMOVE: {args['target_text']!r}\n"
-                f"  INSERT: {args['replacement']!r}"
-            )
-            return None, NeedsUserInput(
-                question=question,
-                options=["Approve", "Cancel"],
-                confidence="MEDIUM",
-                tool_use_id=block.id,
-                pending_tool_call={"name": name, "args": args},
-            )
+            return None, self._approval_request(block, "MEDIUM")
 
         policy_verdict = None
         if name == "write_file" and not args.get("_approved", False):
@@ -351,13 +338,7 @@ class Agent:
                     f"REFUSED (policy): {policy_verdict.get('explanation', 'Policy disallows this action.')}",
                     None,
                 )
-            return None, NeedsUserInput(
-                question=self._describe_destructive(name, args),
-                options=["Approve", "Cancel"],
-                confidence=gate.level.value,
-                tool_use_id=block.id,
-                pending_tool_call={"name": name, "args": args},
-            )
+            return None, self._approval_request(block, gate.level.value)
 
         try:
             result = self._dispatch(name, args)
@@ -368,6 +349,16 @@ class Agent:
             return f"ERROR: {e}", None
         except Exception as e:
             return f"ERROR: unexpected failure - {e}", None
+
+    def _approval_request(self, block, confidence: str) -> NeedsUserInput:
+        """Pause the loop and ask the human to approve this exact tool call."""
+        return NeedsUserInput(
+            question=self._describe_destructive(block.name, block.input),
+            options=["Approve", "Cancel"],
+            confidence=confidence,
+            tool_use_id=block.id,
+            pending_tool_call={"name": block.name, "args": block.input},
+        )
 
     def _dispatch(self, name, args):
         if name == "list_files":
@@ -410,17 +401,23 @@ class Agent:
         if name == "delete_file":
             return tools.delete_file(self.base_dir, args["path"])
         if name == "find_policies":
-            texts = policy.load_policy_texts(self.base_dir, tools.read_file)
+            texts = self._policy_texts()
             if not texts:
                 return "No policy documents found in this workspace."
-            return "\n\n".join(f"=== {name_} ===\n{text}" for name_, text in texts.items())
+            return policy.format_policy_block(texts)
         if name == "check_policy":
-            texts = policy.load_policy_texts(self.base_dir, tools.read_file)
             verdict = policy.evaluate_action(
-                self.client, texts, args["action_description"], args.get("target_files")
+                self.client, self._policy_texts(),
+                args["action_description"], args.get("target_files"),
             )
             return verdict
         raise tools.ToolError(f"Unknown tool: {name}")
+
+    def _policy_texts(self) -> dict[str, str]:
+        """Policy documents for this desk, read at most once per turn."""
+        if getattr(self, "_policy_cache", None) is None:
+            self._policy_cache = policy.load_policy_texts(self.base_dir, tools.read_file)
+        return self._policy_cache
 
     def _auto_policy_check(self, tool_name: str, args: dict) -> dict | None:
         """
@@ -432,13 +429,8 @@ class Agent:
         Uses a per-turn cache so repeated checks in the same turn don't
         re-read files or make duplicate API calls.
         """
-        if not hasattr(self, "_policy_cache"):
-            self._policy_cache = None
-
-        if self._policy_cache is None:
-            self._policy_cache = policy.load_policy_texts(self.base_dir, tools.read_file)
-
-        if not self._policy_cache:
+        policy_texts = self._policy_texts()
+        if not policy_texts:
             return None  # no policies -> no restriction
 
         action_desc = f"Write file '{args.get('path', '?')}'"
@@ -451,7 +443,7 @@ class Agent:
 
         try:
             return policy.evaluate_action(
-                self.client, self._policy_cache, action_desc,
+                self.client, policy_texts, action_desc,
                 target_files=args.get("sources"),
             )
         except Exception:
